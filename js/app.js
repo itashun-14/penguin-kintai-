@@ -155,7 +155,7 @@ function dayRow(d, today) {
   if (d.status === 'done' || d.status === 'working' || d.status === 'invalid') {
     const tin = d.inMin != null ? fmtClock(d.inMin) : '--:--';
     const tout = d.outMin != null ? fmtClock(d.outMin) : d.status === 'working' ? '勤務中' : '--:--';
-    main = `<span class="d-times">${tin} – ${tout}</span><span class="d-sub">休憩 ${d.breakMin}分${d.status === 'invalid' ? ' ・ <b class="neg">時刻を確認</b>' : ''}</span>`;
+    main = `<span class="d-times">${tin} – ${tout}</span><span class="d-sub">休憩 ${d.breakMin}分${d.awayMin ? ` ・ <span>中抜け ${fmtDur(d.awayMin)}</span>` : ''}${d.status === 'invalid' ? ' ・ <b class="neg">時刻を確認</b>' : d.awayIssue ? ' ・ <b class="neg">中抜けを確認</b>' : ''}</span>`;
   } else if (d.status === 'leave') {
     main = `<span class="d-times">有給</span>`;
   } else if (d.kind === 'off') {
@@ -258,7 +258,7 @@ async function importFiles(files) {
     const res = await recognizeFiles(imgs, prog.update, { year: view.year, month: view.month });
     prog.close();
     if (!res.rows.length) {
-      toast('出勤・退勤の行が見つかりませんでした。別の画像か、テキスト貼り付けを試してください');
+      toast(noRowsMessage(res));
       return;
     }
     confirmImport(res);
@@ -269,6 +269,13 @@ async function importFiles(files) {
   } finally {
     render();
   }
+}
+
+/** 1日分も取り出せなかったときに、わかっている理由を添えて伝える */
+function noRowsMessage({ ignored, notes }) {
+  if (ignored.length) return `時刻は読めましたが、日付を読み取れませんでした（例：「${ignored[0].raw}」）。元の大きさのスクショか、貼り付けを試してください`;
+  if (notes.length) return `出勤・退勤の行が見つかりませんでした。${notes[0]}`;
+  return '出勤・退勤の行が見つかりませんでした。別の画像か、テキスト貼り付けを試してください';
 }
 
 function confirmImport(res) {

@@ -81,11 +81,45 @@ export function leaveMinutes(leave, settings = DEFAULT_SETTINGS) {
   return 0;
 }
 
+// ---------- 中抜け ----------
+
+/**
+ * 中抜けの合計(分)。勤務時間の中に入る分だけを数え、時間帯が重なっていても二重には引かない。
+ * @param {Array<{from?:string, to?:string}>|undefined} away
+ * @param {number|null} inMin 出勤(分)
+ * @param {number|null} outMin 退勤(分)。勤務中は null
+ * @returns {{min:number, issue:null|'incomplete'|'order'|'outside'}} issue は計算に入れられなかった中抜けの理由
+ */
+export function awayMinutes(away, inMin, outMin) {
+  let issue = null;
+  const spans = [];
+  for (const a of away ?? []) {
+    const from = toMin(a.from);
+    const to = toMin(a.to);
+    if (from === null || to === null) issue ??= 'incomplete';
+    else if (to <= from) issue ??= 'order';
+    else if (inMin !== null) {
+      const s = Math.max(from, inMin);
+      const e = Math.min(to, outMin ?? Infinity);
+      if (e > s) spans.push([s, e]);
+      else issue ??= 'outside';
+    }
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  let min = 0;
+  let covered = -Infinity;
+  for (const [s, e] of spans) {
+    min += Math.max(0, e - Math.max(s, covered));
+    covered = Math.max(covered, e);
+  }
+  return { min, issue };
+}
+
 // ---------- 1日の計算 ----------
 
 /**
  * @param {string} date 'YYYY-MM-DD'
- * @param {object|undefined} rec {in, out, break, leave, off}
+ * @param {object|undefined} rec {in, out, break, away, leave, off}
  * @returns 表示と集計に使う1日分の結果
  *   kind: 'work'(所定出勤日) | 'weekend' | 'holiday' | 'off'(休日扱いに設定)
  *   status: 'empty' | 'working'(退勤なし) | 'done' | 'leave'(有給のみ) | 'invalid'
@@ -105,6 +139,7 @@ export function computeDay(date, rec, settings = DEFAULT_SETTINGS) {
   const inMin = r.in ? toMin(r.in) : null;
   const outMin = r.out ? toMin(r.out) : null;
   const leaveMin = scheduled ? leaveMinutes(r.leave, settings) : 0;
+  const { min: awayMin, issue: awayIssue } = awayMinutes(r.away, inMin, outMin);
 
   let status = 'empty';
   let workMin = 0;
@@ -117,7 +152,7 @@ export function computeDay(date, rec, settings = DEFAULT_SETTINGS) {
       } else {
         status = 'done';
         spanMin = outMin - inMin;
-        workMin = Math.max(0, spanMin - breakMin);
+        workMin = Math.max(0, spanMin - breakMin - awayMin);
       }
     } else if (r.in && inMin !== null) {
       status = 'working';
@@ -145,6 +180,8 @@ export function computeDay(date, rec, settings = DEFAULT_SETTINGS) {
     outMin,
     spanMin,
     breakMin,
+    awayMin,
+    awayIssue,
     workMin,
     leaveMin,
     creditedMin,
@@ -207,7 +244,7 @@ export function computeMonth(state, year, month, today = todayString()) {
 /** 今日出勤済みで退勤前のとき、所定時間ちょうどで帰れる退勤時刻(分)。なければ null */
 export function suggestedLeaveTime(day, settings = DEFAULT_SETTINGS) {
   if (!day || day.status !== 'working' || day.inMin === null) return null;
-  return day.inMin + settings.dailyMinutes - day.leaveMin + day.breakMin;
+  return day.inMin + settings.dailyMinutes - day.leaveMin + day.breakMin + day.awayMin;
 }
 
 /** 分 → "17:30" */

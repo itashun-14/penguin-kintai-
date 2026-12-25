@@ -1,6 +1,6 @@
 // オフライン対応: アプリ本体はキャッシュから即表示し、裏で最新版に更新する。
 // 文字認識の部品(初回のみCDNから取得)もキャッシュして、次回以降は通信なしで使えるようにする。
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = `penguin-kintai-${VERSION}`;
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'tessdata.projectnaptha.com'];
 
@@ -49,8 +49,10 @@ self.addEventListener('fetch', (e) => {
       caches.open(CACHE).then(async (cache) => {
         const hit = await cache.match(req);
         if (hit) return hit;
-        const res = await fetch(req);
-        if (res.ok || res.type === 'opaque') cache.put(req, res.clone());
+        // 失敗した応答を保存すると以後ずっと読み込めなくなるので、成否がわかる cors で取り、成功だけ残す
+        const res = await fetch(req.url, { mode: 'cors', credentials: 'omit' }).catch(() => null);
+        if (!res) return fetch(req);
+        if (res.ok) cache.put(req, res.clone());
         return res;
       }),
     );

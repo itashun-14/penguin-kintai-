@@ -10,6 +10,7 @@ import {
   computeDay,
   computeMonth,
   suggestedLeaveTime,
+  awayMinutes,
   DEFAULT_SETTINGS,
 } from '../js/calc.js';
 
@@ -186,4 +187,41 @@ test('退勤前の今日: 所定時間ちょうどで帰れる時刻', () => {
   const d = computeDay('2026-09-11', { in: '09:24' });
   assert.equal(fmtClock(suggestedLeaveTime(d, DEFAULT_SETTINGS)), '17:24'); // 9:24 + 7h + 休憩1h → 17:24
   assert.equal(suggestedLeaveTime(computeDay('2026-09-11', { in: '09:00', out: '18:00' })), null);
+});
+
+test('中抜けは休憩とは別に引く', () => {
+  const d = computeDay('2026-09-01', { in: '09:00', out: '18:00', away: [{ from: '13:00', to: '14:30' }] });
+  assert.equal(d.awayMin, 90);
+  assert.equal(d.workMin, 390); // 9時間 − 休憩60分 − 中抜け90分 = 6時間30分
+  assert.equal(d.diffMin, -30);
+  assert.equal(d.awayIssue, null);
+  // 休憩「なし」なら中抜けだけ引く
+  assert.equal(computeDay('2026-09-01', { in: '09:00', out: '18:00', break: 0, away: [{ from: '12:00', to: '14:00' }] }).workMin, 420);
+  // 引きすぎても負にならない
+  assert.equal(computeDay('2026-09-01', { in: '09:00', out: '10:00', away: [{ from: '09:00', to: '10:00' }] }).workMin, 0);
+});
+
+test('中抜け: 複数回は合計し、重なった時間は二重に引かず、勤務時間の外は数えない', () => {
+  const min = (away) => awayMinutes(away, toMin('09:00'), toMin('18:00')).min;
+  assert.equal(min([{ from: '16:00', to: '16:20' }, { from: '13:00', to: '14:30' }]), 110);
+  assert.equal(min([{ from: '13:00', to: '15:00' }, { from: '14:00', to: '14:30' }, { from: '14:30', to: '15:30' }]), 150);
+  assert.equal(min([{ from: '08:00', to: '09:30' }, { from: '17:30', to: '19:00' }]), 60);
+  assert.deepEqual(awayMinutes([{ from: '19:00', to: '20:00' }], toMin('09:00'), toMin('18:00')), { min: 0, issue: 'outside' });
+  assert.deepEqual(awayMinutes(undefined, toMin('09:00'), toMin('18:00')), { min: 0, issue: null });
+});
+
+test('中抜け: 入力途中や前後が逆のものは引かず、理由を返す', () => {
+  const rec = (away) => computeDay('2026-09-01', { in: '09:00', out: '17:00', away });
+  assert.equal(rec([{ from: '13:00' }]).workMin, 420);
+  assert.equal(rec([{ from: '13:00' }]).awayIssue, 'incomplete');
+  assert.equal(rec([{ from: '14:00', to: '13:00' }]).awayIssue, 'order');
+  const mixed = rec([{ from: '10:00', to: '10:30' }, { to: '15:00' }]);
+  assert.equal(mixed.workMin, 390); // 正しい方だけ引く
+  assert.equal(mixed.awayIssue, 'incomplete');
+});
+
+test('勤務中に中抜けした日は、その分だけ帰れる時刻が遅くなる', () => {
+  const d = computeDay('2026-09-11', { in: '09:00', away: [{ from: '13:00', to: '14:00' }] });
+  assert.equal(d.status, 'working');
+  assert.equal(fmtClock(suggestedLeaveTime(d, DEFAULT_SETTINGS)), '18:00'); // 9:00 + 7h + 休憩1h + 中抜け1h
 });

@@ -1,6 +1,6 @@
 // 下から出てくるシート類: 日の編集 / 読み取り結果の確認 / テキスト貼り付け / 設定 / 読み取り中
 import { computeDay, fmtDur, fmtDurSigned, WEEKDAY_JA, weekdayOf, BREAK_STEP } from './calc.js';
-import { getState, setDay, applyRows, setSettings, exportJSON, importJSON, clearAll, isStorageOk } from './store.js';
+import { MAX_AWAY, getState, setDay, applyRows, setSettings, exportJSON, importJSON, clearAll, isStorageOk } from './store.js';
 import { parseAttendance } from './parse.js';
 import { SPRITE } from './mascot.js';
 
@@ -23,7 +23,7 @@ export function toast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => t.classList.remove('show'), Math.max(2600, msg.length * 120)); // 長い文は読み切れるまで出す
 }
 
 export function openSheet(title, { onClose, tall = false } = {}) {
@@ -93,6 +93,19 @@ const BREAK_CHIPS = [
   [90, '1時間30分'],
 ];
 
+/** 中抜け欄の下に出す説明。計算に入れられない入力があれば理由を伝える */
+function awayHint(d, away) {
+  if (!away?.length) return { text: '', bad: false };
+  const total = d.awayMin ? `合計 ${fmtDur(d.awayMin)} を休憩とは別に引いています` : '';
+  const problem = {
+    incomplete: '開始と終了の両方を入れてください',
+    order: '終了は開始より後の時刻にしてください',
+    outside: '勤務時間の外にある中抜けは引かれません',
+  }[d.awayIssue];
+  if (problem) return { text: total ? `${problem}（${total}）` : problem, bad: true };
+  return { text: total || '出勤・退勤を入れると、勤務時間から引きます', bad: false };
+}
+
 export function openEditor(date) {
   const wd = dowOf(date);
   const { body } = openSheet(`${md(date)}（${wd}）`);
@@ -124,6 +137,13 @@ export function openEditor(date) {
         <button class="step" id="brPlus" aria-label="休憩を${BREAK_STEP}分増やす">＋${BREAK_STEP}</button>
       </div>
       <div class="chips" id="brChips">${BREAK_CHIPS.map(([v, l]) => `<button class="chip" data-br="${v}">${l}</button>`).join('')}</div>
+    </div>
+
+    <div class="ed-block">
+      <h3>中抜け</h3>
+      <div class="aw-list" id="awList"></div>
+      <button class="chip aw-add" id="awAdd" type="button">＋ 中抜けを追加</button>
+      <p class="ed-hint" id="awHint"></p>
     </div>
 
     <div class="ed-block" id="leaveBlock">
@@ -184,6 +204,12 @@ export function openEditor(date) {
     $('#brMinus').disabled = br <= 0;
     body.querySelectorAll('#brChips .chip').forEach((c) => c.classList.toggle('on', Number(c.dataset.br) === br));
 
+    // 中抜け
+    const hint = awayHint(d, rec.away);
+    $('#awHint').textContent = hint.text;
+    $('#awHint').classList.toggle('neg', hint.bad);
+    $('#awHint').hidden = !hint.text;
+
     // 有給
     const scheduled = d.scheduled;
     $('#leaveBlock').hidden = !scheduled && d.kind !== 'off';
@@ -218,6 +244,41 @@ export function openEditor(date) {
   holdRepeat($('#brPlus'), () => upd({ break: Math.min(240, brNow() + BREAK_STEP) }));
   body.querySelectorAll('#brChips .chip').forEach((c) => c.addEventListener('click', () => upd({ break: Number(c.dataset.br) })));
 
+  // 中抜け: 追加した直後の空欄は保存されないので、画面側で行を持っておく
+  let away = (getState().days[date]?.away ?? []).map((a) => ({ ...a }));
+  const saveAway = () => upd({ away: away.map((a) => ({ ...a })) });
+  function renderAway() {
+    $('#awList').innerHTML = away
+      .map(
+        (a, i) => `
+      <div class="aw-row" data-i="${i}">
+        <input type="time" data-k="from" value="${esc(a.from?.padStart(5, '0') ?? '')}" aria-label="中抜け${i + 1}の開始">
+        <span aria-hidden="true">〜</span>
+        <input type="time" data-k="to" value="${esc(a.to?.padStart(5, '0') ?? '')}" aria-label="中抜け${i + 1}の終了">
+        <button class="aw-del" type="button" aria-label="中抜け${i + 1}を消す">✕</button>
+      </div>`,
+      )
+      .join('');
+    $('#awAdd').hidden = away.length >= MAX_AWAY;
+  }
+  $('#awList').addEventListener('change', (e) => {
+    const row = e.target.closest('.aw-row');
+    if (!row) return;
+    away[Number(row.dataset.i)][e.target.dataset.k] = e.target.value || undefined;
+    saveAway();
+  });
+  $('#awList').addEventListener('click', (e) => {
+    if (!e.target.closest('.aw-del')) return;
+    away.splice(Number(e.target.closest('.aw-row').dataset.i), 1);
+    renderAway();
+    saveAway();
+  });
+  $('#awAdd').addEventListener('click', () => {
+    away.push({});
+    renderAway();
+    $('#awList .aw-row:last-child input').focus();
+  });
+
   body.querySelectorAll('#leaveSeg button').forEach((b) =>
     b.addEventListener('click', () => {
       const k = b.dataset.lv;
@@ -230,11 +291,14 @@ export function openEditor(date) {
 
   $('#edOff').addEventListener('change', (e) => upd({ off: e.target.checked }));
   $('#edClear').addEventListener('click', () => {
-    setDay(date, { in: null, out: null, break: null, leave: null, off: null });
+    setDay(date, { in: null, out: null, break: null, away: null, leave: null, off: null });
+    away = [];
+    renderAway();
     toast('この日の記録を消しました');
     sync();
   });
   $('#edDone').addEventListener('click', () => body.closest('.sheet').querySelector('.sheet-x').click());
+  renderAway();
   sync();
 }
 
@@ -334,7 +398,7 @@ export function openPaste({ year, month }, onParsed) {
       return;
     }
     close();
-    setTimeout(() => onParsed({ rows: r.rows, ignored: r.ignored, notes: [], header: { year: r.year, month: r.month } }), 280);
+    setTimeout(() => onParsed({ rows: r.rows, ignored: r.ignored, notes: r.note ? [r.note] : [] }), 280);
   });
 }
 

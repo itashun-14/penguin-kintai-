@@ -4,10 +4,25 @@ import { DEFAULT_SETTINGS } from './calc.js';
 const KEY = 'penguin-kintai/v1';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{1,2}:\d{2}$/;
+export const MAX_AWAY = 10; // 1日に入れられる中抜けの上限
 
 let storageOk = true;
 let state = load();
 const listeners = new Set();
+
+/** 中抜けの一覧。片方だけ入力した途中の状態も残し、両方空のものは捨てる */
+function sanitizeAway(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((a) => {
+      const v = {};
+      if (typeof a?.from === 'string' && TIME_RE.test(a.from)) v.from = a.from;
+      if (typeof a?.to === 'string' && TIME_RE.test(a.to)) v.to = a.to;
+      return v;
+    })
+    .filter((v) => v.from || v.to)
+    .slice(0, MAX_AWAY);
+}
 
 function sanitizeDay(r) {
   const out = {};
@@ -15,6 +30,8 @@ function sanitizeDay(r) {
     if (typeof r.in === 'string' && TIME_RE.test(r.in)) out.in = r.in;
     if (typeof r.out === 'string' && TIME_RE.test(r.out)) out.out = r.out;
     if (Number.isInteger(r.break) && r.break >= 0 && r.break <= 600) out.break = r.break;
+    const away = sanitizeAway(r.away);
+    if (away.length) out.away = away;
     if (r.off === true) out.off = true;
     const l = r.leave;
     if (l && (l.kind === 'full' || l.kind === 'half')) out.leave = { kind: l.kind };
@@ -81,7 +98,7 @@ export function setDay(date, patch) {
   persist();
 }
 
-/** スクショから読み取った行をまとめて反映。既存の休憩・有給などは残し、出退勤だけ上書き */
+/** スクショから読み取った行をまとめて反映。既存の休憩・中抜け・有給などは残し、出退勤だけ上書き */
 export function applyRows(rows) {
   const days = { ...state.days };
   for (const r of rows) {
